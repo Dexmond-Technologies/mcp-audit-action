@@ -1,0 +1,47 @@
+name: MCP Audit Action CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+
+      - name: Syntax check & adversarial security unit tests
+        run: |
+          node --check run.mjs
+          node --check lib/analyzer.mjs
+          node --check lib/discover.mjs
+          node --check lib/lockfile.mjs
+          node --check lib/shadowScan.mjs
+          node test.mjs
+
+      - name: Self-invocation smoke test (composite action)
+        id: smoke
+        uses: ./
+        with:
+          scan_dir: '.'
+          fail_on: 'high'
+          sarif_output: 'self-smoke.sarif'
+
+      - name: Assert smoke outputs & SARIF 2.1.0 artifact
+        run: |
+          test -f self-smoke.sarif
+          node -e "
+            const s = JSON.parse(require('fs').readFileSync('self-smoke.sarif', 'utf8'));
+            if (s.version !== '2.1.0') throw new Error('Invalid SARIF version');
+            console.log('SELF_SMOKE_SARIF_PASS: grade=${{ steps.smoke.outputs.grade }} score=${{ steps.smoke.outputs.trust_score }}');
+          "
