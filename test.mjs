@@ -140,7 +140,7 @@ try {
         status: 200,
         async json() {
           return apiCalls.filter((c) => c.method === 'POST').length > 0
-            ? [{ id: 9001, body: `${PR_COMMENT_MARKER}\nold comment` }]
+            ? [{ id: 9001, user: { type: 'Bot' }, body: `${PR_COMMENT_MARKER}\nold comment` }]
             : [];
         },
       };

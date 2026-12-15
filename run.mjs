@@ -200,7 +200,7 @@ export async function upsertPrComment({
   }
   const existing = await listRes.json();
   const prev = Array.isArray(existing)
-    ? existing.find((c) => typeof c?.body === 'string' && c.body.includes(PR_COMMENT_MARKER))
+    ? existing.find((c) => c?.user?.type === 'Bot' && typeof c?.body === 'string' && c.body.includes(PR_COMMENT_MARKER))
     : null;
 
   if (prev && Number.isInteger(prev.id)) {
