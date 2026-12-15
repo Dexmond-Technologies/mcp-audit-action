@@ -7,6 +7,7 @@ import {
   PR_COMMENT_MARKER,
   resolveConfinedPath,
   escapeMarkdownCell,
+  scrubSecrets,
   runMcpAuditGate,
   upsertPrComment,
 } from './run.mjs';
@@ -19,7 +20,8 @@ try {
   // 1. Path confinement & symlink refusal
   assert.throws(() => resolveConfinedPath(tmpBase, '../outside.json'), /traversal/i);
   assert.throws(() => resolveConfinedPath(tmpBase, '/etc/passwd'), /Absolute paths/i);
-  assert.throws(() => resolveConfinedPath(tmpBase, 'bad\0file.json'), /Null byte/i);
+  assert.throws(() => resolveConfinedPath(tmpBase, 'bad\0file.json'), /null byte/i);
+  assert.throws(() => resolveConfinedPath(tmpBase, 'bad\r\nfile.json'), /Control characters/i);
 
   const outsideFile = path.join(os.tmpdir(), `dx-outside-${Date.now()}.json`);
   fs.writeFileSync(outsideFile, '{}', 'utf8');
@@ -130,6 +132,7 @@ try {
 
   const apiCalls = [];
   const fakeFetch = async (url, init) => {
+    assert.equal(init.redirect, 'error', 'All GitHub API requests must refuse redirects (redirect: error)');
     apiCalls.push({ url, method: init.method, body: init.body });
     if (init.method === 'GET') {
       return {
@@ -137,7 +140,7 @@ try {
         status: 200,
         async json() {
           return apiCalls.filter((c) => c.method === 'POST').length > 0
-            ? [{ id: 9001, body: `${PR_COMMENT_MARKER}\nold comment` }]
+            ? [{ id: 9001, user: { type: 'Bot' }, body: `${PR_COMMENT_MARKER}\nold comment` }]
             : [];
         },
       };
@@ -226,6 +229,53 @@ try {
       fetchImpl: fakeFetch,
     }),
     /Invalid GITHUB_REPOSITORY/i
+  );
+  await assert.rejects(
+    () => upsertPrComment({
+      token: 'tok',
+      repository: 'Dexmond-Technologies/demo',
+      prNumber: 1,
+      body: 'hi',
+      apiBaseUrl: 'ftp://127.0.0.1',
+      fetchImpl: fakeFetch,
+    }),
+    /non-HTTPS/i
+  );
+  await assert.rejects(
+    () => upsertPrComment({
+      token: 'tok',
+      repository: 'Dexmond-Technologies/demo',
+      prNumber: 1,
+      body: 'hi',
+      apiBaseUrl: 'https://user:pass@api.github.com',
+      fetchImpl: fakeFetch,
+    }),
+    /embedded credentials/i
+  );
+  await assert.rejects(
+    () => upsertPrComment({
+      token: 'tok',
+      repository: 'Dexmond-Technologies/demo',
+      prNumber: 1,
+      body: 'hi',
+      apiBaseUrl: 'https://api.github.com?x=1',
+      fetchImpl: fakeFetch,
+    }),
+    /query string/i
+  );
+  await assert.rejects(
+    () => upsertPrComment({
+      token: 'ghs_abc\r\nX-Injected: 1',
+      repository: 'Dexmond-Technologies/demo',
+      prNumber: 1,
+      body: 'hi',
+      fetchImpl: fakeFetch,
+    }),
+    /Control characters/i
+  );
+  assert.equal(
+    scrubSecrets('Failed with ghs_testsecret1234567890 and custom-secret-val', ['custom-secret-val']),
+    'Failed with [REDACTED] and [REDACTED]',
   );
 
   console.log('PASS: Dexmond MCP Audit Gate Action (confinement, SARIF 2.1.0, Markdown XSS escaping, rug-pull exit 2, idempotent PR upsert)');
