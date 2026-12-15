@@ -39,8 +39,8 @@ export function resolveConfinedPath(workspaceRoot, rawPath, { mustExist = false,
   if (!cleaned) {
     throw new Error('Path must be non-empty');
   }
-  if (cleaned.includes('\0')) {
-    throw new Error('Null byte rejected in path');
+  if (cleaned.includes('\0') || /[\r\n]/.test(cleaned)) {
+    throw new Error('Control characters or null byte rejected in path');
   }
   if (path.isAbsolute(cleaned)) {
     throw new Error(`Absolute paths are not permitted outside workspace confinement: ${cleaned}`);
@@ -142,6 +142,16 @@ export function writeGithubOutputs(outputFile, outputs) {
   fs.appendFileSync(outputFile, lines.join('\n') + '\n', 'utf8');
 }
 
+export function scrubSecrets(text, secrets = []) {
+  let out = String(text == null ? '' : text);
+  for (const s of secrets) {
+    if (typeof s === 'string' && s.length >= 6) {
+      out = out.split(s).join('[REDACTED]');
+    }
+  }
+  return out.replace(/\b(?:dxk?_(?:live|test)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b/g, '[REDACTED]');
+}
+
 export async function upsertPrComment({
   token,
   repository,
@@ -151,6 +161,9 @@ export async function upsertPrComment({
   fetchImpl = fetch,
 }) {
   if (!token || !repository || !prNumber) return { posted: false, reason: 'missing_pr_context' };
+  if (/[\r\n\0]/.test(String(token))) {
+    throw new Error('Control characters rejected in GitHub token');
+  }
   if (!SAFE_REPO_RE.test(repository)) {
     throw new Error(`Invalid GITHUB_REPOSITORY format: ${repository}`);
   }
@@ -158,9 +171,16 @@ export async function upsertPrComment({
   if (!Number.isInteger(num) || num <= 0) {
     throw new Error(`Invalid pull request number: ${prNumber}`);
   }
-  const base = String(apiBaseUrl || 'https://api.github.com').replace(/\/+$/, '');
+  const base = String(apiBaseUrl || 'https://api.github.com').trim().replace(/\/+$/, '');
   const parsedUrl = new URL(base);
-  if (parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== '127.0.0.1') {
+  if (parsedUrl.username || parsedUrl.password) {
+    throw new Error('Refusing GitHub API URL containing embedded credentials');
+  }
+  if (parsedUrl.search || parsedUrl.hash) {
+    throw new Error('Refusing GitHub API URL containing query string or fragment');
+  }
+  const isLocalHttp = parsedUrl.protocol === 'http:' && (parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === 'localhost');
+  if (parsedUrl.protocol !== 'https:' && !isLocalHttp) {
     throw new Error(`Refusing non-HTTPS GitHub API URL: ${base}`);
   }
 
@@ -171,9 +191,10 @@ export async function upsertPrComment({
     'Content-Type': 'application/json',
     'User-Agent': `dexmond-mcp-audit-gate/${ACTION_VERSION}`,
   };
+  const timeoutSignal = () => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(15_000) : undefined);
 
   const listUrl = `${base}/repos/${repository}/issues/${num}/comments?per_page=100`;
-  const listRes = await fetchImpl(listUrl, { method: 'GET', headers });
+  const listRes = await fetchImpl(listUrl, { method: 'GET', headers, redirect: 'error', signal: timeoutSignal() });
   if (!listRes.ok) {
     return { posted: false, reason: `list_http_${listRes.status}` };
   }
@@ -186,6 +207,8 @@ export async function upsertPrComment({
     const patchRes = await fetchImpl(`${base}/repos/${repository}/issues/comments/${prev.id}`, {
       method: 'PATCH',
       headers,
+      redirect: 'error',
+      signal: timeoutSignal(),
       body: JSON.stringify({ body }),
     });
     return { posted: patchRes.ok, action: 'updated', commentId: prev.id, status: patchRes.status };
@@ -194,6 +217,8 @@ export async function upsertPrComment({
   const postRes = await fetchImpl(`${base}/repos/${repository}/issues/${num}/comments`, {
     method: 'POST',
     headers,
+    redirect: 'error',
+    signal: timeoutSignal(),
     body: JSON.stringify({ body }),
   });
   return { posted: postRes.ok, action: 'created', status: postRes.status };
@@ -367,7 +392,7 @@ async function main() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   main().catch((err) => {
-    console.error(`Dexmond MCP Audit Gate error: ${err.message}`);
+    console.error(`Dexmond MCP Audit Gate error: ${scrubSecrets(err.message, [process.env.MCP_AUDIT_GITHUB_TOKEN])}`);
     process.exit(1);
   });
 }
