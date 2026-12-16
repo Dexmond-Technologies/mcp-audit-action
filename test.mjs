@@ -10,6 +10,7 @@ import {
   scrubSecrets,
   runMcpAuditGate,
   upsertPrComment,
+  renderMarkdownSummary,
 } from './run.mjs';
 import { buildLockfile, writeLockfile } from './lib/lockfile.mjs';
 import { runShadowMcpAudit } from './lib/shadowScan.mjs';
@@ -277,6 +278,12 @@ try {
     scrubSecrets('Failed with ghs_testsecret1234567890 and custom-secret-val', ['custom-secret-val']),
     'Failed with [REDACTED] and [REDACTED]',
   );
+
+    // PLG CTA: shown when findings > 0 or lockfile absent; suppressed when verified & clean
+  const ctaShown = renderMarkdownSummary({ trustScore: 70, grade: 'C', serversAudited: 1, toolsAudited: 2, findingsCount: 1, failOn: 'high', findings: [{ severity: 'high', ruleId: 'MCP-01', source: 'a.json', server: 's', tool: 't', message: 'm' }], lockStatus: null, rugPullDetected: false, failed: true });
+  assert.ok(ctaShown.includes('enterprise-pilot.html?src=mcp-audit-action'), 'Expected contextual CTA on findings/unpinned');
+  const ctaSuppressed = renderMarkdownSummary({ trustScore: 100, grade: 'A', serversAudited: 1, toolsAudited: 2, findingsCount: 0, failOn: 'high', findings: [], lockStatus: { ok: true, driftCount: 0 }, rugPullDetected: false, failed: false });
+  assert.ok(!ctaSuppressed.includes('enterprise-pilot.html?src=mcp-audit-action'), 'Must suppress CTA on clean verified lockfile run');
 
   console.log('PASS: Dexmond MCP Audit Gate Action (confinement, SARIF 2.1.0, Markdown XSS escaping, rug-pull exit 2, idempotent PR upsert)');
 } finally {
